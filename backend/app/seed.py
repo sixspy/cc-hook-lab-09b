@@ -126,5 +126,18 @@ def 初始化库() -> None:
             "INSERT INTO 操作留痕(时刻,操作,事件号,详情) VALUES (?,?,?,?)",
             (t, "种子", "", "初始化投递台样例"),
         )
+    try:
+        from app.services.扇出配额 import 兼容视图SQL, 建表SQL
+
+        conn.executescript(建表SQL)
+        for stmt in 兼容视图SQL.strip().split(";"):
+            stmt = stmt.strip()
+            if stmt:
+                try:
+                    conn.execute(stmt)
+                except Exception:
+                    pass
+    except ImportError:
+        pass
     conn.commit()
     conn.close()

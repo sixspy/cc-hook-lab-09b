@@ -4,7 +4,7 @@ from pathlib import Path
 from flask import Flask, jsonify, redirect, request, send_from_directory
 
 from app import seed
-from app.services import 会话, 入队, 投递, 死信, 重试, 互证, 端点, 夹具, 说明, 签名目录
+from app.services import 会话, 入队, 投递, 死信, 重试, 互证, 端点, 夹具, 说明, 签名目录, 扇出配额
 
 _STATIC = Path(__file__).resolve().parent / "static"
 
@@ -23,6 +23,17 @@ def create_app() -> Flask:
     @app.route("/login")
     def 登录页():
         return send_from_directory(_STATIC, "login.html")
+
+    @app.get("/quota")
+    @app.get("/额度卡片")
+    def 额度卡片页():
+        return send_from_directory(_STATIC, "额度卡片.html")
+
+    @app.get("/fanout")
+    @app.get("/fan-quota")
+    @app.get("/扇出配额")
+    def 扇出配额页():
+        return send_from_directory(_STATIC, "扇出配额.html")
 
     @app.route("/")
     def 首页():
@@ -97,13 +108,148 @@ def create_app() -> Flask:
     def api_投递():
         body = request.get_json(force=True, silent=True) or {}
         try:
+            fan_keys = (
+                "端点键列表",
+                "端点列表",
+                "端点目录",
+                "endpoints",
+                "targets",
+            )
+            if body.get("扇出") or body.get("额度键") or any(k in body for k in fan_keys):
+                return jsonify(扇出配额.扇出一次(body))
             return jsonify(投递.投递一次(body["事件号"], bool(body.get("强制失败"))))
         except (KeyError, ValueError) as e:
             return jsonify({"错误": str(e)}), 400
+        except RuntimeError as e:
+            return jsonify({"错误": str(e)}), 409
 
     @app.post("/api/投递/批量重试")
     def api_批量重试():
         return jsonify(重试.批量重试待投())
+
+    @app.get("/api/配额")
+    @app.get("/api/投递配额")
+    @app.get("/api/quota")
+    def api_配额列表():
+        quota_key = (
+            request.args.get("额度键")
+            or request.args.get("配额键")
+            or request.args.get("quota_key")
+            or request.args.get("quotaKey")
+            or request.args.get("key")
+        )
+        if quota_key:
+            try:
+                return jsonify(扇出配额.额度对账(quota_key))
+            except ValueError as e:
+                return jsonify({"错误": str(e)}), 404
+        return jsonify(扇出配额.额度对账())
+
+    @app.post("/api/配额")
+    @app.post("/api/投递配额")
+    def api_配额建立():
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            return jsonify(扇出配额.建立配额(body))
+        except (ValueError, TypeError) as e:
+            return jsonify({"错误": str(e)}), 400
+
+    @app.get("/api/配额/对账")
+    @app.get("/api/quota/reconcile")
+    def api_配额全局对账():
+        return jsonify(扇出配额.额度对账())
+
+    @app.get("/api/配额/对账/<quota_key>")
+    @app.get("/api/quota/reconcile/<quota_key>")
+    def api_配额对账(quota_key):
+        try:
+            return jsonify(扇出配额.额度对账(quota_key))
+        except ValueError as e:
+            return jsonify({"错误": str(e)}), 404
+
+    @app.get("/api/配额/读口/<quota_key>")
+    @app.get("/api/quota/read-set/<quota_key>")
+    def api_配额读口(quota_key):
+        keys = request.args.getlist("端点键") or request.args.getlist("endpoints") or None
+        return jsonify(扇出配额.额度读口(quota_key, keys))
+
+    @app.get("/api/配额/<quota_key>")
+    @app.get("/api/quota/<quota_key>")
+    def api_配额卡片(quota_key):
+        try:
+            return jsonify(扇出配额.额度对账(quota_key))
+        except ValueError as e:
+            return jsonify({"错误": str(e)}), 404
+
+    @app.get("/api/扇出")
+    @app.get("/api/fanout")
+    def api_扇出列表():
+        quota_key = request.args.get("额度键") or request.args.get("quota_key") or None
+        return jsonify(扇出配额.扇出列表(quota_key))
+
+    @app.post("/api/扇出")
+    @app.post("/api/fanout")
+    @app.post("/api/fan-quota")
+    def api_扇出一次():
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            return jsonify(扇出配额.扇出一次(body))
+        except ValueError as e:
+            return jsonify({"错误": str(e)}), 400
+        except RuntimeError as e:
+            return jsonify({"错误": str(e)}), 409
+
+    @app.post("/api/投递/扇出")
+    def api_投递扇出别名():
+        return api_扇出一次()
+
+    @app.post("/api/配额/扣减")
+    @app.post("/api/quota/deduct")
+    def api_配额扣减():
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            key = body.get("额度键") or body.get("配额键") or body.get("quota_key")
+            amount = body.get("数量", body.get("本次实扣", body.get("amount", 1)))
+            return jsonify(扇出配额.扣减额度(key, int(amount), **{
+                "扇出号": body.get("扇出号", ""),
+                "事件号": body.get("事件号", ""),
+                "允许部分": bool(body.get("允许部分", body.get("allow_partial", False))),
+            }))
+        except (KeyError, TypeError, ValueError) as e:
+            return jsonify({"错误": str(e)}), 400
+        except RuntimeError as e:
+            return jsonify({"错误": str(e)}), 409
+
+    @app.post("/api/扇出/影子")
+    @app.post("/api/fanout/shadow")
+    def api_扇出影子():
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            return jsonify(扇出配额.归档超支影子(body))
+        except ValueError as e:
+            return jsonify({"错误": str(e)}), 400
+
+    @app.get("/api/扇出/<fan_id>")
+    @app.get("/api/fanout/<fan_id>")
+    @app.get("/api/fan-quota/<fan_id>")
+    def api_扇出详情(fan_id):
+        row = 扇出配额.扇出详情(fan_id)
+        if not row:
+            return jsonify({"错误": "无此扇出"}), 404
+        return jsonify(row)
+
+    @app.post("/api/夹具/壬号")
+    def api_装载壬号():
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            return jsonify(
+                扇出配额.装载壬号夹具(
+                    剩余额度=int(body.get("剩余额度", 2)),
+                    总额度=body.get("总额度"),
+                )
+            )
+        except (ValueError, TypeError) as e:
+            return jsonify({"错误": str(e)}), 400
 
     @app.get("/api/死信")
     def api_死信():

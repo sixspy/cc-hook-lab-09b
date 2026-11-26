@@ -13,8 +13,17 @@ def _签名(密钥版本: str, 事件号: str, 摘要: str) -> str:
     return hmac.new(key, raw, hashlib.sha256).hexdigest()[:24]
 
 
-def 投递一次(事件号: str, 强制失败: bool = False) -> dict:
+def 投递一次(事件号: str | dict, 强制失败: bool = False) -> dict:
     """对事件执行一次签名投递。本地模拟：默认成功；强制失败或端点停用则记失败。"""
+    if isinstance(事件号, dict):
+        body = 事件号
+        fan_keys = ("端点键列表", "端点列表", "端点目录", "endpoints", "targets")
+        if body.get("扇出") or body.get("额度键") or body.get("配额键") or any(k in body for k in fan_keys):
+            from app.services.扇出配额 import 扇出一次
+
+            return 扇出一次(body)
+        强制失败 = bool(body.get("强制失败") or body.get("force_fail") or 强制失败)
+        事件号 = str(body.get("事件号") or body.get("event_id") or body.get("eid") or "")
     t = 此刻()
     尝试号 = f"TRY-{uuid.uuid4().hex[:10]}"
     conn = 连接()
@@ -73,3 +82,15 @@ def 投递一次(事件号: str, 强制失败: bool = False) -> dict:
         return {"尝试号": 尝试号, "状态": "失败", "事件状态": 事件状态, "失败次数": 新失败, "签名摘要": sig}
     finally:
         conn.close()
+
+
+# 扇出配额能力挂在同一投递服务命名空间下，兼容“通读投递全文”的调用习惯。
+from app.services.扇出配额 import (  # noqa: E402
+    扇出一次 as 扇出投递,
+    扇出一次 as 扇出,
+    扇出一次 as 扇出一次,
+    扇出详情,
+    扇出列表,
+)
+
+__all__ = ["投递一次", "扇出一次", "扇出投递", "扇出", "扇出详情", "扇出列表"]

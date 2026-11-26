@@ -17,7 +17,7 @@ def 读取(name: str) -> dict:
     if not p.is_file():
         # try Chinese names
         for q in 夹具目录.glob("*.json"):
-            if q.stem == name or name in q.stem:
+            if q.stem == name or name in q.stem or q.stem in name:
                 p = q
                 break
     if not p.is_file():

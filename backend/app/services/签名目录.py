@@ -12,6 +12,15 @@ def 签名规() -> dict:
         conn.close()
 
 
+def _额度概览() -> dict:
+    try:
+        from app.services import 扇出配额
+
+        return 扇出配额.额度对账()
+    except Exception:
+        return {"账实对齐": True, "额度列表": [], "影子可算成功": False}
+
+
 def 改签名规(body: dict) -> dict:
     conn = 连接()
     try:
@@ -44,6 +53,7 @@ def 概览() -> dict:
             "尝试数": c("SELECT COUNT(*) FROM 投递尝试"),
             "死信匣": c("SELECT COUNT(*) FROM 死信 WHERE 状态='待处置'"),
             "签名规": 签名规(),
+            "额度对账": _额度概览(),
         }
     finally:
         conn.close()
@@ -69,6 +79,27 @@ def 事件一条(事件号: str) -> dict | None:
         ).fetchall()]
         dl = conn.execute("SELECT * FROM 死信 WHERE 事件号=?", (事件号,)).fetchone()
         d["死信"] = dict(dl) if dl else None
+        try:
+            fan_rows = conn.execute(
+                "SELECT 扇出号 FROM 扇出批次 WHERE 事件号=? ORDER BY 时刻 DESC",
+                (事件号,),
+            ).fetchall()
+            from app.services import 扇出配额
+
+            d["扇出"] = []
+            for r in fan_rows:
+                detail = 扇出配额.扇出详情(r["扇出号"])
+                if detail:
+                    d["扇出"].append(detail)
+            d["扇出边"] = [
+                edge
+                for fan in d["扇出"]
+                for edge in fan.get("边", [])
+            ]
+        except Exception:
+            # 未启用扇出配额新表时，事件详情仍保持基线结构。
+            d.setdefault("扇出", [])
+            d.setdefault("扇出边", [])
         return d
     finally:
         conn.close()

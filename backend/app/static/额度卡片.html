@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>扇出配额 · 投递台</title>
+  <link rel="stylesheet" href="/styles.css"/>
+  <script src="/common.js"></script>
+</head>
+<body>
+<header class="顶栏">
+  <div class="牌">投递台</div>
+  <nav>
+    <a href="/">投递台</a>
+    <a href="/端点名册.html">端点名册</a>
+    <a href="/扇出配额.html" class="亮">扇出配额</a>
+    <a href="/事件队列.html">事件队列</a>
+    <a href="/投递流水.html">投递流水</a>
+    <a href="/死信匣.html">死信匣</a>
+    <a href="/签名规.html">签名规</a>
+    <a href="/投递互证.html">投递互证</a>
+    <a href="/事件详情.html">事件详情</a>
+  </nav>
+  <button class="按钮 次" type="button" onclick="fetch('/api/登出',{method:'POST'}).then(()=>location.href='/login')">退出</button>
+</header>
+
+<main class="主区">
+  <header class="页头">
+    <h1>扇出配额</h1>
+    <p>骨签：配额按整次扣，不够就停后段。壬号夹具四家端点，额度只够两家。</p>
+  </header>
+
+  <section class="卷">
+    <div class="工具行" style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:end">
+      <label>额度键<input id="额度键" value="壬号"/></label>
+      <label>剩余额度<input id="剩余额度" type="number" min="0" value="2"/></label>
+      <button class="按钮 次" type="button" id="建额度钮">建立/重置额度</button>
+      <button class="按钮" type="button" id="壬号钮">装载壬号：四家只够两家</button>
+      <button class="按钮 次" type="button" id="对账钮">额度对账</button>
+    </div>
+    <p class="消息" id="消息"></p>
+  </section>
+
+  <section class="卷">
+    <div class="指标" id="额度卡片"></div>
+  </section>
+
+  <section class="卷">
+    <h2>发起扇出</h2>
+    <div class="表单格" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.8rem">
+      <label>事件号<input id="事件号" value="EVT-REN-壬号"/></label>
+      <label>扇出号（可空）<input id="扇出号" placeholder="FAN-..."/></label>
+      <label>端点键，逗号或换行分隔<textarea id="端点键列表" rows="3">ep-ren-01,ep-ren-02,ep-ren-03,ep-ren-04</textarea></label>
+    </div>
+    <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem">
+      <button class="按钮" type="button" id="扇出钮">扣额并扇出</button>
+      <button class="按钮 次" type="button" id="影子钮">归档超支影子</button>
+    </div>
+  </section>
+
+  <section class="卷" id="详情卷" hidden>
+    <h2 id="详情标题">扇出详情</h2>
+    <div class="指标" id="扇出指标"></div>
+    <div class="表绕">
+      <table>
+        <thead>
+          <tr><th>序号</th><th>端点键</th><th>端点名称</th><th>状态</th><th>停住/派出原因</th><th>扣费</th><th>正式成功</th><th>影子</th></tr>
+        </thead>
+        <tbody id="边表"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="卷">
+    <h2>端点目录</h2>
+    <p class="说明">“本次扇出”列与上方派出边同键关联，用来看见扣了几家、停了几家。</p>
+    <div class="表绕">
+      <table>
+        <thead><tr><th>端点键</th><th>名称</th><th>回调URL</th><th>启用</th><th>本次扇出</th></tr></thead>
+        <tbody id="端点表"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="卷">
+    <h2>额度对账 / 读口</h2>
+    <pre id="对账出" class="说明">尚未对账。</pre>
+  </section>
+
+  <section class="卷">
+    <h2>最近扇出</h2>
+    <div class="表绕">
+      <table>
+        <thead><tr><th>扇出号</th><th>额度键</th><th>总数</th><th>扣了几家</th><th>停了几家</th><th>剩余</th><th>状态</th></tr></thead>
+        <tbody id="历史表"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+let 当前详情 = null;
+
+function 解析端点() {
+  return document.getElementById('端点键列表').value
+    .split(/[\s,，;；]+/)
+    .map(x => x.trim())
+    .filter(Boolean);
+}
+
+function 消息(text, isError) {
+  const el = document.getElementById('消息');
+  el.textContent = text || '';
+  el.style.color = isError ? '#b42318' : '';
+}
+
+function 卡片(title, value, hint) {
+  const d = document.createElement('div');
+  d.className = '卡';
+  d.innerHTML = '<small>' + 投递台.安全文本(title) + '</small><b>' +
+    投递台.安全文本(value == null ? '—' : value) + '</b>' +
+    (hint ? '<em>' + 投递台.安全文本(hint) + '</em>' : '');
+  return d;
+}
+
+function 渲染额度卡片(report) {
+  const box = document.getElementById('额度卡片');
+  box.innerHTML = '';
+  if (!report) return;
+  box.appendChild(卡片('额度键', report.额度键 || document.getElementById('额度键').value));
+  box.appendChild(卡片('剩余', report.剩余额度, '额度卡片必须写剩余'));
+  box.appendChild(卡片('本次实扣', report.本次实扣 ?? '—', '最近一笔/当前卡片'));
+  box.appendChild(卡片('仍够几家', report.仍够几家 ?? report.剩余额度));
+  box.appendChild(卡片('仍够四家', report.仍够四家 ? '是' : '否'));
+  box.appendChild(卡片('影子可算成功', report.影子可算成功 ? '是（错）' : '否'));
+  if (report.账实对齐 != null) {
+    box.appendChild(卡片('账实对齐', report.账实对齐 ? '是' : '否'));
+  }
+}
+
+function 渲染扇出指标(detail) {
+  const box = document.getElementById('扇出指标');
+  box.innerHTML = '';
+  box.appendChild(卡片('端点总数', detail.端点总数));
+  box.appendChild(卡片('本次实扣', detail.本次实扣, '额度按整次扣'));
+  box.appendChild(卡片('扣了几家', detail.扣了几家 ?? detail.已扣家数));
+  box.appendChild(卡片('成功数', detail.成功数));
+  box.appendChild(卡片('停了几家', detail.停了几家 ?? detail.停止数, '后段额度不足'));
+  box.appendChild(卡片('剩余', detail.剩余额度));
+  box.appendChild(卡片('整次成功', detail.整次成功 ? '是' : '否', '有停段时不得假绿'));
+}
+
+function 渲染边表(detail) {
+  const tb = document.getElementById('边表');
+  tb.innerHTML = '';
+  const edgeByEndpoint = new Map();
+  for (const e of detail.边 || []) {
+    edgeByEndpoint.set(e.端点键, e);
+    const tr = document.createElement('tr');
+    const statusCell = '<td></td>';
+    tr.innerHTML =
+      '<td>' + 投递台.安全文本(e.序号) + '</td>' +
+      '<td>' + 投递台.安全文本(e.端点键) + '</td>' +
+      '<td>' + 投递台.安全文本(e.名称 || '') + '</td>' +
+      statusCell +
+      '<td>' + 投递台.安全文本(e.原因 || '') + '</td>' +
+      '<td>' + (e.是否扣费 ? ('已扣 ' + 投递台.安全文本(e.扣费数 || 1)) : '未扣费') + '</td>' +
+      '<td>' + (e.正式成功 ? '是' : '否') + '</td>' +
+      '<td>' + (e.是否影子 ? '是' : '否') + '</td>';
+    const statusTd = tr.children[3];
+    statusTd.appendChild(投递台.徽章(e.状态));
+    tb.appendChild(tr);
+  }
+  return edgeByEndpoint;
+}
+
+async function 刷端点目录(edgeByEndpoint) {
+  const rows = await 投递台.getJSON('/api/端点');
+  const tb = document.getElementById('端点表');
+  tb.innerHTML = '';
+  for (const r of rows) {
+    const edge = edgeByEndpoint ? edgeByEndpoint.get(r.端点键) : null;
+    const tr = 投递台.行(
+      '<td>' + 投递台.安全文本(r.端点键) + '</td>' +
+      '<td>' + 投递台.安全文本(r.名称) + '</td>' +
+      '<td>' + 投递台.安全文本(r.回调URL) + '</td>' +
+      '<td></td><td></td>'
+    );
+    tr.children[3].appendChild(投递台.徽章(r.启用 ? '启用' : '停用'));
+    if (edge) {
+      tr.children[4].appendChild(投递台.徽章(edge.状态));
+      tr.children[4].title = edge.原因 || '';
+    } else {
+      tr.children[4].textContent = '—';
+    }
+    tb.appendChild(tr);
+  }
+}
+
+function 渲染详情(detail) {
+  当前详情 = detail;
+  document.getElementById('详情卷').hidden = false;
+  document.getElementById('详情标题').textContent = '扇出详情 · ' + detail.扇出号;
+  渲染扇出指标(detail);
+  const map = 渲染边表(detail);
+  刷端点目录(map);
+  渲染额度卡片(Object.assign({
+    额度键: detail.额度键,
+    本次实扣: detail.本次实扣
+  }, detail.额度 || {}, {本次实扣: detail.本次实扣}));
+}
+
+async function 刷历史() {
+  const rows = await 投递台.getJSON('/api/扇出');
+  const tb = document.getElementById('历史表');
+  tb.innerHTML = '';
+  for (const r of rows.slice(0, 20)) {
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td><a href="javascript:void(0)"></a></td>' +
+      '<td>' + 投递台.安全文本(r.额度键) + '</td>' +
+      '<td>' + 投递台.安全文本(r.端点总数) + '</td>' +
+      '<td>' + 投递台.安全文本(r.扣了几家 ?? r.已扣家数) + '</td>' +
+      '<td>' + 投递台.安全文本(r.停了几家 ?? r.停止数) + '</td>' +
+      '<td>' + 投递台.安全文本(r.剩余额度) + '</td>' +
+      '<td></td>';
+    const link = tr.children[0].firstChild;
+    link.textContent = r.扇出号;
+    link.onclick = async () => 渲染详情(await 投递台.getJSON('/api/扇出/' + encodeURIComponent(r.扇出号)));
+    tr.children[6].appendChild(投递台.徽章(r.状态));
+    tb.appendChild(tr);
+  }
+}
+
+async function 刷对账() {
+  const key = document.getElementById('额度键').value.trim() || '壬号';
+  const rep = await 投递台.getJSON('/api/配额/对账/' + encodeURIComponent(key));
+  document.getElementById('对账出').textContent = JSON.stringify(rep, null, 2);
+  渲染额度卡片(rep);
+}
+
+function 请求体() {
+  return {
+    事件号: document.getElementById('事件号').value.trim(),
+    扇出号: document.getElementById('扇出号').value.trim() || undefined,
+    额度键: document.getElementById('额度键').value.trim() || '壬号',
+    端点键列表: 解析端点(),
+  };
+}
+
+document.getElementById('壬号钮').onclick = async () => {
+  try {
+    const rep = await 投递台.postJSON('/api/夹具/壬号', {
+      剩余额度: Number(document.getElementById('剩余额度').value || 2)
+    });
+    document.getElementById('事件号').value = rep.事件号;
+    document.getElementById('额度键').value = rep.额度键;
+    document.getElementById('端点键列表').value = rep.端点键.join(',');
+    消息('壬号夹具已装载：四家端点，当前额度只够前两家。');
+    await 刷对账();
+    await 刷历史();
+  } catch (e) { 消息(e.message, true); }
+};
+
+document.getElementById('建额度钮').onclick = async () => {
+  try {
+    const key = document.getElementById('额度键').value.trim() || '壬号';
+    const remaining = Number(document.getElementById('剩余额度').value || 0);
+    await 投递台.postJSON('/api/配额', {额度键: key, 剩余额度: remaining, 总额度: remaining});
+    消息('额度已建立/重置。');
+    await 刷对账();
+  } catch (e) { 消息(e.message, true); }
+};
+
+document.getElementById('扇出钮').onclick = async () => {
+  try {
+    const rep = await 投递台.postJSON('/api/扇出', 请求体());
+    渲染详情(rep);
+    消息('扇出完成：实扣 ' + rep.本次实扣 + ' 家，停 ' + rep.停止数 + ' 家。');
+    await 刷对账();
+    await 刷历史();
+  } catch (e) { 消息(e.message, true); }
+};
+
+document.getElementById('影子钮').onclick = async () => {
+  try {
+    const rep = await 投递台.postJSON('/api/扇出/影子', 请求体());
+    消息('超支尝试已进只读影子归档，不算正式成功。');
+    document.getElementById('对账出').textContent = JSON.stringify(rep, null, 2);
+    await 刷对账();
+    await 刷历史();
+  } catch (e) { 消息(e.message, true); }
+};
+
+document.getElementById('对账钮').onclick = async () => {
+  try { await 刷对账(); } catch (e) { 消息(e.message, true); }
+};
+
+(async () => {
+  await Promise.allSettled([
+    刷端点目录(null),
+    刷对账(),
+    刷历史(),
+  ]).then(results => {
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed) 消息(failed.reason?.message || String(failed.reason), true);
+  });
+})();
+</script>
+</body>
+</html>
